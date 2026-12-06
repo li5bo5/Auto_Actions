@@ -1,5 +1,5 @@
-- [![签到状态](https://github.com/li5bo5/Auto_Actions/actions/workflows/checkin.yml/badge.svg?branch=main)](https://github.com/li5bo5/Auto_Actions/actions/workflows/checkin.yml) <br> 签到时间：2026-12-04 10:51:08
+- [![签到状态](https://github.com/li5bo5/Auto_Actions/actions/workflows/checkin.yml/badge.svg?branch=main)](https://github.com/li5bo5/Auto_Actions/actions/workflows/checkin.yml) <br> 签到时间：2026-12-06 17:53:12
 - 开始执行账号1（133****9518）
 - 登录成功
-- 签到成功，获得 73M 空间
-- 个人容量：+73.00M / 总计 4154.59G；家庭容量：+0.00M / 总计 2078.00G
+- 签到成功，获得 22M 空间
+- 个人容量：+22.00M / 总计 4154.61G；家庭容量：+0.00M / 总计 2078.00G
