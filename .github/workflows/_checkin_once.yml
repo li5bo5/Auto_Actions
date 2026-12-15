@@ -1,0 +1,80 @@
+name: 天翼云盘签到（单次执行）
+
+on:
+  workflow_call:
+    inputs:
+      retry_count:
+        description: "当前换 IP 重试次数（0 为首次执行，1~3 为第 1~3 次重试）"
+        required: true
+        type: number
+      is_final:
+        description: "是否为最后一次尝试"
+        required: true
+        type: boolean
+    outputs:
+      succeeded:
+        description: "本次签到是否成功"
+        value: ${{ jobs.run.outputs.succeeded }}
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      succeeded: ${{ steps.checkin.outputs.succeeded }}
+    env:
+      TZ: Asia/Shanghai
+    steps:
+      - name: 重试前错峰等待
+        if: ${{ inputs.retry_count > 0 }}
+        run: sleep 15
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: 打印IP地址
+        run: echo "Attempt retry_count=${{ inputs.retry_count }}, My IP address is $(curl -4 -s --max-time 5 ifconfig.me || echo unknown)"
+
+      - name: 安装 Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: 安装运行环境
+        run: pip install -r requirements.txt
+
+      - name: 开始自动签到
+        id: checkin
+        run: |
+          set -o pipefail
+          set +e
+          (echo "[![签到状态](https://github.com/li5bo5/Auto_Actions/actions/workflows/checkin.yml/badge.svg?branch=main)](https://github.com/li5bo5/Auto_Actions/actions/workflows/checkin.yml) <br> 签到时间：$(date "+%F %T")" && python3 -u ./main.py) | tee >(sed 's/^/- /' > STATUS.md)
+          exit_code=$?
+          wait
+          set -e
+          if [ "$exit_code" -eq 0 ]; then
+            echo "succeeded=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "succeeded=false" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          TYYP_USERNAME: ${{ secrets.CLOUD_USERNAME }}
+          TYYP_PSW: ${{ secrets.CLOUD_PASSWORD }}
+          PUSH_ENABLED: ${{ secrets.PUSH_ENABLED || 'true' }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN || '' }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID || '' }}
+          RETRY_COUNT: ${{ inputs.retry_count }}
+          IS_FINAL_ATTEMPT: ${{ inputs.is_final }}
+
+      - name: Git Auto Commit
+        if: ${{ steps.checkin.outputs.succeeded == 'true' }}
+        uses: stefanzweifel/git-auto-commit-action@v7
+
+      - name: 最终尝试失败时标记工作流失败
+        if: ${{ steps.checkin.outputs.succeeded != 'true' && inputs.is_final }}
+        run: |
+          echo "已达到最大独立 Job 换 IP 重试次数（${{ inputs.retry_count }}次），签到仍失败。" >&2
+          exit 1

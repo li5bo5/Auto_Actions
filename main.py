@@ -4,12 +4,17 @@
 from datetime import datetime, timedelta, timezone
 import os
 import re
+import socket
 import sys
 import time
 import rsa
 import requests
 from requests.adapters import HTTPAdapter
+import urllib3.util.connection as urllib3_cn
 from urllib3.util.retry import Retry
+
+# 强制仅使用 IPv4，避免在无 IPv6 出口的 GitHub Runner 上误报 Network is unreachable
+urllib3_cn.allowed_gai_family = lambda: socket.AF_INET
 
 WEB_URL = "https://cloud.189.cn"
 AUTH_URL = "https://open.e.189.cn"
@@ -25,8 +30,25 @@ USER_AGENT = (
     "Chrome/87.0.4280.88 Safari/537.36"
 )
 
-# 单账号遇到网络异常（如 RemoteDisconnected / 超时）时的最大整轮重连次数
-MAX_NETWORK_RETRIES = 3
+# 单次请求超时（连接 10 秒，读取 20 秒），遇到坏节点 IP 时尽快失败交由下一个独立 Job 换 IP 重试
+REQUEST_TIMEOUT = (10, 20)
+
+# 单 Runner 内遇到网络异常时的最大整轮重连次数
+MAX_NETWORK_RETRIES = 2
+
+
+def _get_retry_count() -> int:
+    raw = os.environ.get("RETRY_COUNT", "0").strip()
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 0
+
+
+# 当前独立 Job 换 IP 重试计数（0 表示首次执行，1~3 表示第 1~3 次重试）
+RETRY_COUNT = _get_retry_count()
+# 是否为最后一次尝试（仅在成功或最后一次尝试失败时推送 Telegram，避免中间失败重复刷屏）
+IS_FINAL_ATTEMPT = os.environ.get("IS_FINAL_ATTEMPT", "true").strip().lower() == "true"
 
 # Telegram 推送配置（与恩山签到保持一致）
 PUSH_ENABLED = os.environ.get("PUSH_ENABLED", "true").strip().lower() == "true"
@@ -45,11 +67,11 @@ def build_session() -> requests.Session:
     """创建带有底层自动重试策略的 HTTP 会话。"""
     session = requests.Session()
     retry_strategy = Retry(
-        total=3,
-        connect=3,
-        read=3,
-        status=3,
-        backoff_factor=1.5,
+        total=2,
+        connect=1,
+        read=2,
+        status=2,
+        backoff_factor=1.0,
         status_forcelist=(429, 500, 502, 503, 504),
         allowed_methods=None,
         raise_on_status=False,
@@ -116,7 +138,7 @@ def _check_api_error(data: dict, action: str) -> None:
 
 def get_encrypt_conf(session: requests.Session) -> tuple[str, str]:
     """获取登录公钥及密码前缀标识。"""
-    resp = session.post(f"{AUTH_URL}/api/logbox/config/encryptConf.do", timeout=20)
+    resp = session.post(f"{AUTH_URL}/api/logbox/config/encryptConf.do", timeout=REQUEST_TIMEOUT)
     resp.raise_for_status()
     payload = resp.json()
     if str(payload.get("result")) != "0" or not isinstance(payload.get("data"), dict):
@@ -139,7 +161,7 @@ def get_login_form(session: requests.Session) -> dict[str, str]:
             "returnURL": RETURN_URL,
             "timeStamp": int(time.time() * 1000),
         },
-        timeout=20,
+        timeout=REQUEST_TIMEOUT,
     )
     resp.raise_for_status()
     html = resp.text
@@ -186,7 +208,7 @@ def login_by_password(session: requests.Session, username: str, password: str) -
             "REQID": form_params["reqId"],
         },
         data=form_data,
-        timeout=20,
+        timeout=REQUEST_TIMEOUT,
     )
     login_resp.raise_for_status()
     login_res = login_resp.json()
@@ -206,7 +228,7 @@ def login_by_password(session: requests.Session, username: str, password: str) -
             "rand": str(int(time.time() * 1000)),
             "redirectURL": login_res["toUrl"],
         },
-        timeout=20,
+        timeout=REQUEST_TIMEOUT,
     )
     session_resp.raise_for_status()
     session_res = session_resp.json()
@@ -232,7 +254,7 @@ def get_user_size_info(session: requests.Session, session_key: str) -> dict:
         f"{WEB_URL}/api/portal/getUserSizeInfo.action",
         params={"sessionKey": session_key},
         headers=_cloud_headers(),
-        timeout=20,
+        timeout=REQUEST_TIMEOUT,
     )
     resp.raise_for_status()
     data = resp.json()
@@ -252,7 +274,7 @@ def user_sign(session: requests.Session, session_key: str) -> dict:
             "sessionKey": session_key,
         },
         headers=_cloud_headers(),
-        timeout=20,
+        timeout=REQUEST_TIMEOUT,
     )
     resp.raise_for_status()
     data = resp.json()
@@ -362,7 +384,7 @@ def format_push_message(results: list[dict], now_str: str) -> str:
     all_ok = bool(results) and all(item["success"] for item in results)
     header = "✅ 天翼云盘签到成功" if all_ok else "❌ 天翼云盘签到失败"
 
-    blocks = [header, f"签到时间: {now_str}"]
+    blocks = [header, f"签到时间: {now_str}\n重试次数：{RETRY_COUNT}次"]
     for item in results:
         title = f"账号{item['index']} ({item['masked']})"
         if item["success"]:
@@ -390,23 +412,35 @@ def main() -> None:
     if not usernames or not passwords:
         err = "环境变量 TYYP_USERNAME 或 TYYP_PSW 未配置或为空"
         log_err(f"错误：{err}")
-        push_telegram(f"❌ 天翼云盘签到失败\n\n签到时间: {now_str}\n\n原因: {err}")
+        if IS_FINAL_ATTEMPT:
+            push_telegram(
+                f"❌ 天翼云盘签到失败\n\n签到时间: {now_str}\n重试次数：{RETRY_COUNT}次\n\n原因: {err}"
+            )
         sys.exit(1)
 
     if len(usernames) != len(passwords):
         err = f"账号数量（{len(usernames)}）与密码数量（{len(passwords)}）不一致"
         log_err(f"错误：{err}")
-        push_telegram(f"❌ 天翼云盘签到失败\n\n签到时间: {now_str}\n\n原因: {err}")
+        if IS_FINAL_ATTEMPT:
+            push_telegram(
+                f"❌ 天翼云盘签到失败\n\n签到时间: {now_str}\n重试次数：{RETRY_COUNT}次\n\n原因: {err}"
+            )
         sys.exit(1)
 
     results: list[dict] = []
     for idx, (username, password) in enumerate(zip(usernames, passwords), start=1):
         results.append(run_account(idx, username, password))
 
-    summary_msg = format_push_message(results, now_str)
-    push_telegram(summary_msg)
+    all_ok = bool(results) and all(item["success"] for item in results)
+    if all_ok or IS_FINAL_ATTEMPT:
+        summary_msg = format_push_message(results, now_str)
+        push_telegram(summary_msg)
+    else:
+        log_err(
+            f"[重试] 本次签到失败（当前重试次数：{RETRY_COUNT}次），暂不推送失败通知，交由下一个独立 Job 换 IP 重试"
+        )
 
-    if any(not item["success"] for item in results):
+    if not all_ok:
         sys.exit(1)
 
 

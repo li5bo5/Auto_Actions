@@ -10,32 +10,44 @@ on:
   workflow_dispatch:
   watch:
     types: started
+
 permissions: write-all
+
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    env:
-       TZ: Asia/Shanghai
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-      - name: 打印IP地址
-        run: echo "My IP address is $(curl -s ifconfig.me)"
-      - name: 安装 Python 3.12
-        uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-      - name: 安装运行环境
-        run: pip install -r requirements.txt
-      - name: 开始自动签到
-        run: |
-          set -o pipefail
-          (echo "[![签到状态](https://github.com/li5bo5/Auto_Actions/actions/workflows/checkin.yml/badge.svg?branch=main)](https://github.com/li5bo5/Auto_Actions/actions/workflows/checkin.yml) <br> 签到时间：$(date "+%F %T")" && python3 -u ./main.py) | tee >(sed 's/^/- /' > STATUS.md)
-        env:
-          TYYP_USERNAME: ${{ secrets.CLOUD_USERNAME }}
-          TYYP_PSW: ${{ secrets.CLOUD_PASSWORD }}
-          PUSH_ENABLED: ${{ secrets.PUSH_ENABLED || 'true' }}
-          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN || '' }}
-          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID || '' }}
-      - name: Git Auto Commit
-        uses: stefanzweifel/git-auto-commit-action@v7
+  checkin:
+    name: 签到（首次）
+    uses: ./.github/workflows/_checkin_once.yml
+    with:
+      retry_count: 0
+      is_final: false
+    secrets: inherit
+
+  retry_1:
+    name: 换 IP 重试（第 1 次）
+    needs: [checkin]
+    if: ${{ !cancelled() && needs.checkin.outputs.succeeded != 'true' }}
+    uses: ./.github/workflows/_checkin_once.yml
+    with:
+      retry_count: 1
+      is_final: false
+    secrets: inherit
+
+  retry_2:
+    name: 换 IP 重试（第 2 次）
+    needs: [checkin, retry_1]
+    if: ${{ !cancelled() && needs.checkin.outputs.succeeded != 'true' && needs.retry_1.outputs.succeeded != 'true' }}
+    uses: ./.github/workflows/_checkin_once.yml
+    with:
+      retry_count: 2
+      is_final: false
+    secrets: inherit
+
+  retry_3:
+    name: 换 IP 重试（第 3 次）
+    needs: [checkin, retry_1, retry_2]
+    if: ${{ !cancelled() && needs.checkin.outputs.succeeded != 'true' && needs.retry_1.outputs.succeeded != 'true' && needs.retry_2.outputs.succeeded != 'true' }}
+    uses: ./.github/workflows/_checkin_once.yml
+    with:
+      retry_count: 3
+      is_final: true
+    secrets: inherit
