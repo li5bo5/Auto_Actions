@@ -384,7 +384,7 @@ def format_push_message(results: list[dict], now_str: str) -> str:
     all_ok = bool(results) and all(item["success"] for item in results)
     header = "✅ 天翼云盘签到成功" if all_ok else "❌ 天翼云盘签到失败"
 
-    blocks = [header, f"签到时间: {now_str}\n重试次数：{RETRY_COUNT}次"]
+    blocks = [header, f"签到时间: {now_str}\n重试次数：{RETRY_COUNT}次\n备注: 来自GitHub"]
     for item in results:
         title = f"账号{item['index']} ({item['masked']})"
         if item["success"]:
@@ -414,7 +414,7 @@ def main() -> None:
         log_err(f"错误：{err}")
         if IS_FINAL_ATTEMPT:
             push_telegram(
-                f"❌ 天翼云盘签到失败\n\n签到时间: {now_str}\n重试次数：{RETRY_COUNT}次\n\n原因: {err}"
+                f"❌ 天翼云盘签到失败\n\n签到时间: {now_str}\n重试次数：{RETRY_COUNT}次\n备注: 来自GitHub\n\n原因: {err}"
             )
         sys.exit(1)
 
@@ -423,7 +423,7 @@ def main() -> None:
         log_err(f"错误：{err}")
         if IS_FINAL_ATTEMPT:
             push_telegram(
-                f"❌ 天翼云盘签到失败\n\n签到时间: {now_str}\n重试次数：{RETRY_COUNT}次\n\n原因: {err}"
+                f"❌ 天翼云盘签到失败\n\n签到时间: {now_str}\n重试次数：{RETRY_COUNT}次\n备注: 来自GitHub\n\n原因: {err}"
             )
         sys.exit(1)
 
